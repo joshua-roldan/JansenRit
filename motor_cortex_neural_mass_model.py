@@ -3,7 +3,7 @@ import networkx as nx
 import itertools
 import random
 import pandas as pd
-from plotting import plot_state_space_trajectory
+from plotting import plot_state_space_trajectory, plot_potential_time_series
 
 """ ------- Description -------- """
 """ This code base is for a neural mass model (Jansen and Rit-based architecture)
@@ -26,13 +26,25 @@ class JansenRitNeuralPopulation():
     # 1- Postsynaptic membrane potential (PSP) block. \\ Transforms the avg. pulse density of incoming action potentials into an avg. postsynaptic membrane potential.
     # 2- Sigmoid block. \\ Transforms avg. membrane potential of a neural population into an avg. pulse density.
     def __init__(self, max_fr, r, v0):
+        # Maximum firing rate.
         self.max_fr = max_fr
+        # Steepness of the sigmoid function.
         self.r = r
+        # Potential at which 50% of the maximum firing rate is achieved.
         self.v0 = v0
 
     def set_sigmoid(self):
         self.sigm = make_sigmoid_func(self.max_fr, self.r, self.v0)
 
+
+
+# recall: 
+#def softmax(X):
+#    res = []
+#    for x in X:
+#        exp = np.exp(x - np.max(x)) # apparently, a trick to keep the computation stable. Ie, subtracting a constant from the exponents doesnt change the value.
+#        res.append(exp / exp.sum())
+#    return res
 
 # Create an instance of a sigmoid function.
 def make_sigmoid_func(max_fr, r, v0):
@@ -45,33 +57,9 @@ def make_sigmoid_func(max_fr, r, v0):
         """:Parameters:
             v: avg. membrane potential of neural population. 
         """
-        return 2*max_fr/(1+ np.exp(r*(v0 - v)))
+        return 2*max_fr/(1+np.exp(r*(v0 - v)))
     return sigmoid
 
-
-def forward_euler_old(T, dt, dts, vs, xs, t0, out_buffer):
-    '''
-    :Parameters:
-    T: time window to integrate over.
-    dt: step size
-    dts: a set of steps (So, dts >> dt ?)
-    vs:
-    xs:
-    t0: initial time value. 
-
-    '''
-    # Define parameters for (fixed step-size) integration.
-    num_time_steps = int(np.round(T / dt))
-    # Initialize foward state matrix. \\ There is a state for each time step, ie x0, x1, x2, ...
-    x_foward_states = np.zeros((2, num_time_steps)) # \\ The columns are the state vectors at time t.
-    # Initialize the time step index. \\ Note that it is not necessarily t0=0. 
-    t_idx = 0 # 
-
-    # Solve IVP for forward Euler method.
-    x_foward_states[:,t_idx] = x0 # \\ This is the initial state x0 at initial time t0 (also referred to as t_idx =0).
-    # We iterate forward by each time step.
-    for time_step in range(t0, num_time_steps+t0):
-        pass
 
 def make_integrator(T, dt):
     """
@@ -108,16 +96,17 @@ def make_integrator(T, dt):
         for t_step in np.arange(start=t0, stop=t0+ dt*(num_time_steps-1), step=dt):
             # Next state vector equals current state vector x_i+1 plus timestep \times derivative at x_i
             # X[:, t_idx+1] = (np.eye(state_space_dim) + dt*A) @ X[:, t_idx] \\ alternative formulation using matrix multiplication. "A" is the system matrix.
-            X[:, n+1] = X[:, n] + dt*F(t_step, X[:, n])
+            X[:, n+1] = X[:, n] + dt*F(n, X[:, n])
             # Increment the time step index.
-            n += 1; print(f"timestep: {n} / {num_time_steps} completed.")
+            n += 1
+            #print(f"timestep: {n} / {num_time_steps} completed." if n % num_time_steps/10 == 0 else "")
         
         return X
 
     return forward_euler
 
 
-def make_ode_func(sigm0, sigm1, sigm2, A, B, a, b, c1, c2, c3, c4):
+def make_ode_func(sigm0, sigm1, sigm2, A, B, a, b, c1, c2, c3, c4, p_t):
     """
     Makes a function with hyperparams selected.
 
@@ -125,19 +114,19 @@ def make_ode_func(sigm0, sigm1, sigm2, A, B, a, b, c1, c2, c3, c4):
     sigm0/1/2: sigmoid function for the three populations PC, EiP, IiP
     A: maximum amplitude of excitatory PSP (EPSP).
     B: maximum amplitude of inhibitory PSP (IPSP).
-    a: for EPSP, lumped representation of the sum of the reciprocal of the time constant of passive membrande and all other spatially distributed delays in the dendritic network.
-    b: for IPSP, ...
+    a: lumped representation of the sum of the reciprocal of the time constant of passive membrande and all other spatially distributed delays in the dendritic network.
+    b: ...
     c1/2/3/4: connectivity constants.
+    p_t : (?) external stimuli.
     """
 
-    def F(t_step, Y_t, p_t=0):
+    def F(t_step, Y_t):
         """ 
         Evaluates the odes function given a state vector.
 
         ::Parameters::
         t_step : actual time t.
         Y_t : state vector at time step t.
-        p_t : (?) external stimuli.
         """
 
         # Decompose the state vector Y_t into its components y0, y1, ... .
@@ -156,9 +145,9 @@ def make_ode_func(sigm0, sigm1, sigm2, A, B, a, b, c1, c2, c3, c4):
         dy1dt = y4
         dy2dt = y5
         dy3dt = A*a*x0 - 2*a*y3 - a**2*y0
-        dy4dt = A*a*(p_t + c2*x1) - 2*a*y4 - a**2*y1
+        dy4dt = A*a*(p_t[t_step] + c2*x1) - 2*a*y4 - a**2*y1
         dy5dt = B*b*c4*x2 - 2*b*y5 - b**2*y2
-        
+
         return np.array([dy0dt, dy1dt, dy2dt, dy3dt, dy4dt, dy5dt])
 
     return F
@@ -169,13 +158,18 @@ def make_ode_func(sigm0, sigm1, sigm2, A, B, a, b, c1, c2, c3, c4):
 
 if __name__ == '__main__':
 
+    ''' ------------------------------- '''
+    '''  Initialize Neural Populations  '''
+    ''' ------------------------------- '''
+
     # Assign the hyperparameter values ...
+    # format: max_fr_PC, r_PC, v0_PC = np.random.uniform(0.0, 1.0, 3) # gives three random values between 0 and 1.
     # for the pyramidal cells.
-    max_fr_PC, r_PC, v0_PC = np.random.uniform(0.0, 1.0, 3) # gives three random values between 0 and 1.
+    max_fr_PC, r_PC, v0_PC = 2.5, 0.56, 6 # s^-1, mV^-1, mV
     # for Excitatory interneurons.
-    max_fr_EiP, r_EiP, v0_EiP = np.random.uniform(0.0, 1.0, 3)
+    max_fr_EiP, r_EiP, v0_EiP = 2.5, 0.56, 6 # s^-1, mV^-1, mV
     # for Inhibitory interneurons.
-    max_fr_IiP, r_IiP, v0_IiP = np.random.uniform(0.0, 1.0, 3)
+    max_fr_IiP, r_IiP, v0_IiP = 2.5, 0.56, 6 # s^-1, mV^-1, mV
 
     # Initiate our neural populations and assign their respective sigmoid functions.
     # -Pyramidal cells.
@@ -188,42 +182,76 @@ if __name__ == '__main__':
     IiP = JansenRitNeuralPopulation(max_fr=max_fr_IiP, r=r_IiP, v0=v0_IiP)
     IiP.set_sigmoid()
 
+
+    ''' ------------------------------- '''
+    '''  Initialize Jansen-Rit Model    '''
+    ''' ------------------------------- '''
+
     # Intitiate our Jansen-Rit Model.
     snn = JansenRitModel()
-    print(list(snn.nodes))
-    print(list(snn.edges))
     state_space_dim = 6
 
     # Assign connectivity constants.
-    [c1, c2, c3, c4] = np.random.uniform(0.1, 1.0, 4)
-    snn['pyramidal']['excitatory']['connectivity'] = c1
-    snn['pyramidal']['inhibitory']['connectivity'] = c3
-    snn['excitatory']['pyramidal']['connectivity'] = c2
-    snn['inhibitory']['pyramidal']['connectivity'] = c4
+    # \\ Prior values taken from [c1, c2, c3, c4] = np.random.uniform(0.1, 1.0, 4)
+    c = 135 # \\ Taken from Jansen & Rit (1995) paper.
+    snn['pyramidal']['excitatory']['connectivity'] = c
+    snn['pyramidal']['inhibitory']['connectivity'] = 0.8*c
+    snn['excitatory']['pyramidal']['connectivity'] = 0.25*c
+    snn['inhibitory']['pyramidal']['connectivity'] = 0.25*c
 
-    # Assign the max ampltitudes and (?) time delays.
-    A, B, a, b = np.random.uniform(0.1, 1.0, 4)
-    # Formulate the ode.
-    F = make_ode_func(sigm0=PC.sigm, sigm1=EiP.sigm, sigm2=IiP.sigm, A=A, B=B, a=a, b=b, c1=c1, c2=c2, c3=c3, c4=c4)
-    
-    # Assign hyperparams for integrator.
-    T = 10 # Entire time window to integrate over.
-    dt = 0.1 # size of time steps.
+    # Assign the max ampltitudes and (?) time delays. 
+    # \\Taken from Jansen & Rit (1995) paper.
+    # \\ Prior values were taken from np.random.uniform(0.1, 1.0)
+    EPSP_max_amp = 3.25 # mV  
+    IPSP_max_amp = 22.0 # mV  
+    EPSP_lumped_time_constant = 100 # s^-1 
+    IPSP_lumped_time_constant = 50 # s^-1
+
+
+    ''' ------------------------------- '''
+    ''' Simulate the Neural Mass Model  '''
+    ''' ------------------------------- '''
+
+    # Assign hyperparams for integrator. \\ originally, T=20, dt = 0.0005
+    T = 10  # (sec) \\ Entire time window to integrate over.
+    dt = 0.0005 # (sec) size of time steps. \\ Seems like "0.00001" is lower limit for the step size to avoid numerical instability.
     # Instantiate the forward euler method.
     forward_euler = make_integrator(T, dt)
+    # Formulate the ode.
+    F = make_ode_func(sigm0=PC.sigm, sigm1=EiP.sigm, sigm2=IiP.sigm,
+                      # max amplitudes of PSPs. 
+                      A=EPSP_max_amp, B=IPSP_max_amp,
+                      # lumped time constants. 
+                      a=EPSP_lumped_time_constant, b=IPSP_lumped_time_constant,
+                      # connectivity constants.
+                      c1=snn['pyramidal']['excitatory']['connectivity'],
+                      c2=snn['excitatory']['pyramidal']['connectivity'], 
+                      c3=snn['pyramidal']['inhibitory']['connectivity'], 
+                      c4=snn['inhibitory']['pyramidal']['connectivity'],
+                      # random white noise input.
+                      p_t = np.random.uniform(low=120.0, high=320.0, size=int(np.round(T/dt)))
+                      #p_t = np.random.normal(loc=220.0, scale=100.0, size=int(np.round(T/dt)))
+                      )
 
     # Run the forward euler method and return state space trajectory.
     t0 = 0 # initial time.
-    #Y_0 = np.zeros(state_space_dim,) # initial state vector.
-    Y_0 = np.random.uniform(0.0, 1.0, state_space_dim) # initial state vector.
+    Y_0 = np.zeros(state_space_dim,) # initial state vector.
+    #y0_0, y1_0, y2_0 = np.random.uniform(-10.0, 10.0, 3)
+    #y3_0, y4_0, y5_0 = np.random.uniform(-1.0, 1.0, 3)
+    #Y_0 = y0_0, y1_0, y2_0, y3_0, y4_0, y5_0
     Y = forward_euler(F, t0, x0=Y_0)
-    print(pd.DataFrame(Y))
+    time_series = pd.DataFrame(Y, index=['PC', 'EiP', 'IiP', 'PC_dx', 'EiP_dx', 'IiP_dx'])
+    time_series.to_csv('./motor_cortex_time_series.csv', index=True)
 
 
-    """ ----- Plotting State Space Trajectory ----- """
+    ''' ------------------------------- '''
+    ''' Plotting State Space Trajectory '''
+    ''' ------------------------------- '''
+
     # Plot the state space trajectory.
     # To make stuff easier, define again variables.
     num_time_steps = int(np.round(T / dt))
     t = np.arange(start=t0, stop=t0+ dt*(num_time_steps), step=dt)
     # Plot the state space trajectory.
-    plot_state_space_trajectory(t, Y)
+    plot_state_space_trajectory(t[1_000:], Y[:,1_000:])
+    plot_potential_time_series(t[1_000:], Y[:,1_000:])
